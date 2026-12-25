@@ -59,6 +59,10 @@ pub fn decode_merged<R: Read + Seek>(r: &mut R) -> Result<Merged> {
     if width == 0 || height == 0 || width > 200_000 || height > 200_000 {
         bail!("尺寸异常 {width}x{height}");
     }
+    // 头部可以撒谎：先挡住离谱的尺寸，避免一次性分配几个 GB 的缓冲
+    if (width as u64) * (height as u64) > 200_000_000 {
+        bail!("尺寸过大 {width}x{height}（超过 2 亿像素）");
+    }
     if depth != 8 && depth != 16 {
         bail!("不支持的位深 {depth}");
     }
