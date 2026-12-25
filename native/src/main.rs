@@ -63,7 +63,12 @@ struct App {
     model_name: RwLock<String>,
     store: RwLock<Arc<Store>>,
     job: Mutex<Job>,
+    encoder: Mutex<Option<std::sync::mpsc::Sender<EncodeJob>>>,
+    /// A forced reindex arrived while a job was running; run it when that job ends.
+    queued_forced: AtomicBool,
 }
+
+type EncodeJob = (Vec<Vec<u8>>, std::sync::mpsc::Sender<Result<Vec<Vec<f32>>>>);
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Config {
@@ -103,6 +108,8 @@ fn app() -> &'static App {
             store: RwLock::new(Arc::new(store)),
             cfg: RwLock::new(cfg),
             job: Mutex::new(Job { running: false, pct: 1.0, msg: "尚未索引。".into() }),
+            encoder: Mutex::new(None),
+            queued_forced: AtomicBool::new(false),
         }
     })
 }
@@ -152,11 +159,15 @@ impl App {
         Ok(g.as_ref().unwrap().clone())
     }
 
-    fn start_job(&'static self, min_new: usize) {
+    fn start_job(&'static self, min_new: usize) -> bool {
         {
             let mut j = lock(&self.job);
             if j.running {
-                return;
+                // 不要丢掉用户的「重建索引」：排到当前任务之后。
+                if min_new == 0 {
+                    self.queued_forced.store(true, Ordering::SeqCst);
+                }
+                return false;
             }
             j.running = true;
             j.pct = 0.0;
@@ -165,19 +176,25 @@ impl App {
         std::thread::spawn(move || {
             // A panic here must not leave the job stuck at "running" forever.
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_index(min_new)));
-            let mut j = lock(&self.job);
-            j.running = false;
-            match r {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => j.msg = format!("索引出错：{e:#}"),
-                Err(p) => {
-                    let why = p.downcast_ref::<&str>().map(|s| s.to_string())
-                        .or_else(|| p.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "未知内部错误".into());
-                    j.msg = format!("索引出错（内部错误）：{why}");
+            {
+                let mut j = lock(&self.job);
+                j.running = false;
+                match r {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => j.msg = format!("索引出错：{e:#}"),
+                    Err(p) => {
+                        let why = p.downcast_ref::<&str>().map(|s| s.to_string())
+                            .or_else(|| p.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "未知内部错误".into());
+                        j.msg = format!("索引出错（内部错误）：{why}");
+                    }
                 }
             }
+            if self.queued_forced.swap(false, Ordering::SeqCst) {
+                self.start_job(0);
+            }
         });
+        true
     }
 
     fn set_msg(&self, pct: f32, msg: String) {
@@ -338,22 +355,42 @@ impl App {
         Ok(())
     }
 
+    /// All GPU work happens on one long-lived encoder thread: creating a thread per batch
+    /// makes Metal re-prepare its pipelines every time (measured ~6x slower on a cold
+    /// machine). The reply channel keeps the timeout protection.
+    fn encoder(&self) -> std::sync::mpsc::Sender<EncodeJob> {
+        let mut g = lock(&self.encoder);
+        if g.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<EncodeJob>();
+            std::thread::spawn(move || {
+                while let Ok((inputs, reply)) = rx.recv() {
+                    let r = app().model().and_then(|m| m.encode_images(&inputs));
+                    let _ = reply.send(r);
+                }
+            });
+            *g = Some(tx);
+        }
+        g.clone().unwrap()
+    }
+
+    fn reset_encoder(&self) {
+        *lock(&self.encoder) = None;
+        *lock(&self.model) = None;
+    }
+
     /// Encode a batch with a timeout. A wedged GPU call must not stall indexing; the
-    /// model is dropped so the next batch starts from a freshly loaded one.
+    /// encoder and the model are dropped so the next batch starts from a fresh one.
     fn encode_batch(&self, inputs: Vec<Vec<u8>>, timeout: Duration) -> Result<Vec<Vec<f32>>> {
-        let m = self.model()?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(m.encode_images(&inputs));
-        });
-        match rx.recv_timeout(timeout) {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.encoder().send((inputs, reply_tx)).map_err(|_| anyhow!("编码线程不可用"))?;
+        match reply_rx.recv_timeout(timeout) {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => {
-                *lock(&self.model) = None;
+                self.reset_encoder();
                 Err(e)
             }
             Err(_) => {
-                *lock(&self.model) = None;
+                self.reset_encoder();
                 Err(anyhow!("模型编码超时（{} 秒），已重置模型", timeout.as_secs()))
             }
         }
@@ -540,7 +577,10 @@ async fn main() {
 
     // Endpoints that change state or touch the OS are loopback-only.
     let local = Router::new()
-        .route("/api/reindex", post(|| async move { app().start_job(0); Json(json!({"ok": true})) }))
+        .route("/api/reindex", post(|| async move {
+            let started = app().start_job(0);
+            Json(json!({"ok": true, "queued": !started}))
+        }))
         .route("/api/reveal", post(|Json(b): Json<PathBody>| async move { a_open(b.path, true) }))
         .route("/api/open", post(|Json(b): Json<PathBody>| async move { a_open(b.path, false) }))
         .route("/api/roots", post(|Json(b): Json<PathBody>| async move { a_roots(b) }))
