@@ -231,7 +231,10 @@ impl App {
                 let _ = s.remove(&p);
                 let _ = std::fs::remove_file(index::thumb_path(&self.dir.join("thumbs"), &p));
             }
-            s.save(&ipath)?;
+            // 任务开始后模型可能被换掉：只有路径仍对应当前模型时才落盘
+            if read(&self.model_name).as_str() == model_name {
+                s.save(&ipath)?;
+            }
         }
         // Thumbnails are shared by every model, so prune against the library itself.
         // Skip pruning when a root is missing (unmounted NAS) to avoid deleting live thumbs.
@@ -292,6 +295,12 @@ impl App {
         };
 
         for chunk in todo.chunks(CHUNK) {
+            // 索引期间切换了模型：当前任务的权重、输入尺寸和落盘路径都失效了，
+            // 立刻收手，排队中的强制索引会为新模型重建。
+            if read(&self.model_name).as_str() != model_name {
+                logline!("模型已切换，中止当前索引");
+                return Ok(());
+            }
             // Decode, resize for the model and render the thumbnail all happen here,
             // in parallel; the main thread only runs the GPU encode and the store update.
             type Decoded = (PathBuf, Result<(Entry, Vec<u8>, Vec<u8>), Option<Entry>>);
@@ -330,18 +339,26 @@ impl App {
                     }
                 }
                 if batch.len() >= BATCH {
+                    if read(&self.model_name).as_str() != model_name {
+                        logline!("模型已切换，中止当前索引");
+                        return Ok(());
+                    }
                     flush(&mut batch, &mut done, &mut bad, &mut failed)?;
                     let el = t0.elapsed().as_secs_f32().max(0.001);
                     let rate = processed as f32 / el;
                     let eta = ((total - processed) as f32 / rate.max(0.01)) as u32;
                     self.set_msg(processed as f32 / total as f32,
                         format!("已处理 {processed}/{total}（成功 {done}，失败 {bad}）· {rate:.1} 张/秒 · 预计剩余 {eta} 秒"));
-                    if processed - last_save >= 256 {
+                    if processed - last_save >= 256 && read(&self.model_name).as_str() == model_name {
                         read(&self.store).save(&ipath)?;
                         last_save = processed;
                     }
                 }
             }
+        }
+        if read(&self.model_name).as_str() != model_name {
+            logline!("模型已切换，丢弃本次索引结果");
+            return Ok(());
         }
         flush(&mut batch, &mut done, &mut bad, &mut failed)?;
         read(&self.store).save(&ipath)?;
