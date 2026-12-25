@@ -1,91 +1,49 @@
-# 🚀 快速开始
+# 快速上手
 
-## 🐳 Docker 一键部署（推荐）
-
-```bash
-docker run -d \
-  --name imgsearch \
-  -p 57860:57860 \
-  -v /你的图片路径:/library:ro \
-  -v imgsearch-data:/root/.imgsearch \
-  -v huggingface-cache:/root/.cache/huggingface \
-  ghcr.io/ccrichard3/imgsearch:minimal
-```
-
-访问 `http://localhost:57860`
-
----
-
-## 📦 NAS 一键部署
+## 1. 装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ccrichard3/imgsearch/main/deploy_nas_minimal.sh | bash
+bash scripts/build_app.sh
+cp -R releases/macos/imgsearch.app /Applications/
 ```
 
----
+需要 Rust 工具链（`rustup`）和 Command Line Tools。装好后双击 `/Applications/imgsearch.app`，
+浏览器会自动打开 `http://127.0.0.1:57860`。
 
-## 💻 本地运行
+## 2. 加图库
 
-### macOS / Linux
+右上角 ⚙ → 「库文件夹」→ 粘贴路径 → 添加。也可以把访达里的文件夹直接拖进网页窗口。
 
-```bash
-# 下载可执行文件
-wget https://github.com/ccrichard3/imgsearch/releases/latest/download/imgsearch-minimal-$(uname -s)-$(uname -m).tar.gz
+添加后会自动开始后台索引。想随时补索引点右上角 ⟳，或「设置 → 重建 / 更新索引」。
 
-# 解压运行
-tar xzf imgsearch-minimal-*.tar.gz
-cd imgsearch-minimal
-./imgsearch-minimal
-```
+## 3. 搜
 
-### Windows
+- **以图搜图**：把图片拖进窗口 / 点击选择 / 直接粘贴。
+- **文字搜图**：切到「文字搜图」，输入「海边日落」「a cat on a sofa」都行。
 
-1. 下载 [imgsearch-minimal-Windows-x86_64.zip](https://github.com/ccrichard3/imgsearch/releases/latest)
-2. 解压后双击 `imgsearch-minimal.exe`
-3. 浏览器访问 `http://localhost:57860`
+结果按相似度排序，单击选中，双击在访达里定位。
 
----
+## 4. 换模型（可选）
 
-## 🎯 内置模型
+「设置 → 检索模型」里选。本机没有的模型先点「下载缺失模型」（SigLIP2-B 1.4 GB、L 3.3 GB、SO400M 4.3 GB）。
+每个模型各自一份索引，切回来不用重建。
 
-**ViT-B-32** (~340MB) - 最快最轻，开箱即用
+## 5. 退出
 
-## 📥 下载其他模型
+点右上角 ⏻。关闭网页标签页也会退出（刷新页面不会）。
 
-### 方式 1：网页切换（推荐）
-设置 → 选择模型 → 自动下载
+## 常见问题
 
-### 方式 2：命令行
-```bash
-# 可执行文件版本
-./download_models.sh  # macOS/Linux
-download_models.bat   # Windows
+**第一次搜索很慢？**
+第一次要加载模型（0.5–3 秒）并解码查询图。之后文字搜索在几十毫秒。
 
-# Docker 版本
-docker exec imgsearch python3 -c "
-import open_clip
-model, _, _ = open_clip.create_model_and_transforms('ViT-B-16-SigLIP2-256', pretrained='webli')
-print('✓ 下载完成')
-"
-```
+**索引到一半不动了？**
+看「设置 → 索引」里的进度文案。单个坏文件有 45 秒解码超时、60 秒编码超时，超时会记进「失败」计数，
+不会卡住整次索引；点「重试失败项」可以重试。
 
-详见 [MODELS.md](./MODELS.md)
+**端口冲突？**
+「设置 → 端口」改一个，退出后重新启动。也可以直接改 `~/.imgsearch/config.json`。
 
----
-
-## 🌐 国内加速
-
-自动使用 hf-mirror.com 镜像加速
-
-手动配置：
-```bash
-export HF_ENDPOINT=https://hf-mirror.com
-```
-
----
-
-## 📚 完整文档
-
-- [README.md](./README.md) - 完整说明
-- [MODELS.md](./MODELS.md) - 模型下载指南
-- [DEPLOY_WINDOWS.md](./DEPLOY_WINDOWS.md) - Windows 部署
+**想在局域网用？**
+`IMGSEARCH_BIND=0.0.0.0 open -a imgsearch`。搜索、缩略图、原图对局域网开放，
+改配置/打开访达/退出仍然只允许本机。

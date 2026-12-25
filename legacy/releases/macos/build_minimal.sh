@@ -2,10 +2,10 @@
 # 打包「最小可用版本」—— 仅内置 ViT-B-32 轻量模型（~340MB）
 # 其他模型由用户按需下载（提供国内镜像加速指南）
 set -euo pipefail
-cd "$(dirname "$0")"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 PY=./.venv/bin/python
-[ -x "$PY" ] || { echo "!! 未找到 .venv，请先运行 ./run.command"; exit 1; }
+[ -x "$PY" ] || { echo "!! 未找到 .venv，请先运行 ./releases/macos/run.command"; exit 1; }
 
 echo "==> 预下载最小模型 ViT-B-32（~340MB，打包后免首次联网）"
 "$PY" -c "

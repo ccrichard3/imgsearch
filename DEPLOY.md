@@ -1,196 +1,81 @@
-# imgsearch 部署指南
+# 部署指南
 
-## 📦 三种部署方式
+## macOS（Apple Silicon）
 
-### 1️⃣ 无 Python 环境（PyInstaller 打包）
-
-**适用：** 需要分发给其他用户，目标机器无 Python 环境
-
-#### macOS / Linux
 ```bash
-cd /Users/cc/程序/imgsearch
-./build_standalone.sh
+bash scripts/build_app.sh                       # 构建 + 组装 + ad-hoc 签名
+cp -R releases/macos/imgsearch.app /Applications/
+open -a imgsearch
 ```
 
-产物：`dist/imgsearch/`（3-4GB），包含所有依赖
+- 应用是 `LSUIElement`（不占 Dock），启动后自己打开浏览器；再启动一次会直接打开已有实例的页面。
+- 默认只监听 `127.0.0.1:57860`。端口在「设置 → 端口」或 `~/.imgsearch/config.json` 里改。
+- 关闭网页标签页会退出应用（刷新有守卫）；也可以点右上角 ⏻。
 
-**迁移到目标机：**
+### 开机自启（可选）
+
 ```bash
-# 拷贝程序
-tar czf imgsearch.tar.gz dist/imgsearch/
-scp imgsearch.tar.gz 目标机:/path/to/
-
-# 目标机解压运行
-tar xzf imgsearch.tar.gz
-cd imgsearch
-./imgsearch
+cp releases/macos/com.cc.imgsearch.plist ~/Library/LaunchAgents/   # 需自行创建，见下
+launchctl load -w ~/Library/LaunchAgents/com.cc.imgsearch.plist
 ```
 
-**可选：预装模型和索引**
+`~/Library/LaunchAgents/com.cc.imgsearch.plist`：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.cc.imgsearch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/imgsearch.app/Contents/MacOS/imgsearch</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict><key>IMGSEARCH_NO_BROWSER</key><string>1</string></dict>
+</dict>
+</plist>
+```
+
+## 命令行 / Linux
+
 ```bash
-# 拷贝模型缓存（~2GB，免首次联网下载）
-scp -r ~/.cache/huggingface/ 目标机:~/.cache/
-
-# 拷贝已有索引（免重建）
-scp -r ~/.imgsearch/ 目标机:~/
+cd native && cargo build --release
+./target/release/imgsearch
 ```
 
-#### Windows
-参见 `DEPLOY_WINDOWS.md` 中的方案 A
+- Linux / Windows 用 `image` crate 解码（JPEG/PNG/GIF/WebP/TIFF/BMP/ICO）+ 自带 PSD/PSB 读取器；
+  HEIC/AVIF/RAW 需要系统解码器，macOS 才有。
+- 没有 Metal 时走 CPU，索引速度取决于核数。
+- 局域网访问：`IMGSEARCH_BIND=0.0.0.0`。
 
----
+## Docker
 
-### 2️⃣ NAS / 服务器（Docker）
-
-**适用：** NAS（Synology/QNAP）、VPS、家庭服务器
-
-#### 快速部署
 ```bash
-cd /Users/cc/程序/imgsearch
-
-# 一键部署（会提示输入图片库路径）
-./deploy_nas.sh
+docker compose -f releases/docker/docker-compose.yml up -d --build
 ```
 
-#### 手动部署
-```bash
-# 1. 修改 docker-compose.yml 中的图片库路径
-vim docker-compose.yml
-# 改为: - /你的图片路径:/library:ro
+镜像里只有约 11 MB 的可执行文件；首次使用模型会联网下载到 `imgsearch-data` 卷。
+容器内以 `0.0.0.0` 监听，但改配置、打开访达、退出这类接口只接受回环地址。
 
-# 2. 构建并启动
-docker-compose up -d
+## 数据与备份
 
-# 3. 查看日志
-docker-compose logs -f
+| 内容 | 路径 |
+|---|---|
+| 索引（每模型一份） | `~/.imgsearch/index__<模型名>.bin` |
+| 缩略图 | `~/.imgsearch/thumbs/` |
+| 配置 / 失败记录 | `~/.imgsearch/config.json`、`failed.json` |
+| 模型权重 | `~/.imgsearch/models/` 或 `~/.cache/huggingface/hub/models--timm--*` |
 
-# 4. 访问服务
-# http://<NAS_IP>:57860
-```
+`IMGSEARCH_HOME` 可以把数据目录整体挪到别处（外置盘、NAS）。
 
-**持久化数据：**
-- 索引：`./data/imgsearch/`
-- 模型缓存：`./data/huggingface/`
-- 容器重启数据不丢失
+## 常见问题
 
-**资源限制：**
-- 默认限制 4 核 CPU + 8GB 内存
-- 可在 docker-compose.yml 中调整
+**端口被占用**：改 `config.json` 的 `port`，或设置里改。
 
----
+**索引卡住**：单个文件解码 45 秒、编码 60 秒超时会记为失败并继续；
+如果整体没有进展，看 `~/.imgsearch/` 所在磁盘空间和库目录是否可读。
 
-### 3️⃣ Windows 桌面（直接运行）
-
-**适用：** Windows 个人电脑，有 Python 环境
-
-#### 方式 A：双击启动（推荐）
-1. 确保已安装 Python 3.11+
-2. 双击 `启动.bat`
-3. 首次运行自动安装依赖（3-5 分钟）
-4. 浏览器自动打开
-
-#### 方式 B：命令行
-```powershell
-cd imgsearch
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements-windows.txt
-python gui.py
-```
-
-详见 `DEPLOY_WINDOWS.md`
-
----
-
-## 🎯 部署对比
-
-| 方式 | 优点 | 缺点 | 适用场景 |
-|------|------|------|---------|
-| **PyInstaller** | 免 Python 环境，开箱即用 | 包体积大（3-4GB） | 分发给非技术用户 |
-| **Docker** | 环境隔离，易管理，跨平台 | 需 Docker 环境 | NAS / 服务器 / 多用户 |
-| **直接运行** | 灵活，易调试，占用小 | 需配置 Python | 开发 / 个人使用 |
-
----
-
-## 📊 性能说明
-
-- **macOS (MPS):** 最快，Apple Silicon 原生加速
-- **Linux (CUDA):** 次快，需 NVIDIA GPU
-- **Windows (CPU):** 较慢，纯 CPU 推理
-- **NAS (CPU):** 最慢，但适合 7×24 运行
-
-**索引速度参考：**
-- 1 万张图：macOS ~5 分钟，NAS ~20 分钟
-- 搜索响应：macOS ~0.5 秒，NAS ~2 秒
-
----
-
-## 🔧 高级配置
-
-### 修改端口
-编辑 `gui.py`：
-```python
-DEFAULT_PORT = 57860  # 改为你的端口
-```
-
-### 配置 HuggingFace 镜像（国内加速）
-```bash
-export HF_ENDPOINT=https://hf-mirror.com
-```
-
-### 多图库支持
-启动后在网页「设置」中添加多个库根目录
-
-### GPU 加速（Windows/Linux）
-```bash
-# NVIDIA GPU（CUDA 12.1）
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-```
-
----
-
-## 📁 文件说明
-
-```
-imgsearch/
-├── app.py                  # 核心搜索引擎
-├── gui.py                  # FastAPI Web 服务
-├── web/                    # 前端静态文件
-│   ├── index.html
-│   ├── app.js
-│   └── app.css
-├── requirements.txt        # macOS/Linux 依赖
-├── requirements-windows.txt # Windows 依赖
-├── build_standalone.sh     # PyInstaller 打包脚本
-├── Dockerfile              # Docker 镜像
-├── docker-compose.yml      # Docker Compose 配置
-├── deploy_nas.sh           # NAS 一键部署
-├── 启动.bat                # Windows 启动脚本
-├── DEPLOY_WINDOWS.md       # Windows 详细文档
-└── README.md               # 本文档
-```
-
----
-
-## ❓ 常见问题
-
-### Q: 端口被占用？
-A: 修改 `gui.py` 中的 `DEFAULT_PORT` 或启动时加参数 `--port 8080`
-
-### Q: 模型下载很慢？
-A: 国内使用 HuggingFace 镜像：`export HF_ENDPOINT=https://hf-mirror.com`
-
-### Q: NAS 上太慢？
-A: 
-1. 减少并发：修改 docker-compose.yml 中的 CPU 限制
-2. 使用更小的模型：在网页设置中切换模型
-3. 预先索引：在性能强的机器上索引后拷贝 `~/.imgsearch`
-
-### Q: Docker 容器启动失败？
-A: 查看日志 `docker-compose logs`，常见原因：
-- 图片库路径不存在
-- 内存不足（至少 4GB 可用）
-- 端口被占用
-
-### Q: Windows HEIC 格式不支持？
-A: 安装 `pillow-heif` 需要系统 libheif 库，可通过 MSYS2 安装或使用预编译包
+**模型下载失败**：设 `HF_ENDPOINT=https://hf-mirror.com`，或按 MODELS.md 手动放置。

@@ -65,3 +65,9 @@ docker-compose.override.yml
 !/scripts/
 !/traffic/
 !/.github/
+
+# Rust
+native/target/
+
+# macOS app bundle (build output)
+releases/macos/imgsearch.app/

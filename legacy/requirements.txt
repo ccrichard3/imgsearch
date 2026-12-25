@@ -1,4 +1,4 @@
-# imgsearch 依赖（Apple Silicon / macOS，Python 3.11）
+# imgsearch 依赖（Apple Silicon / macOS，已验证 Python 3.13）
 # torch 在 macOS arm64 上默认自带 MPS 后端，直接 pip 安装即可。
 
 # 向量模型

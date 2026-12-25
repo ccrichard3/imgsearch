@@ -436,7 +436,7 @@ input[type="range"]::-webkit-slider-thumb {
 .rootitem__rm:hover { color: var(--danger); background: color-mix(in oklch, var(--danger) 12%, transparent); }
 .rootlist__empty { font-size: var(--text-xs); color: var(--ink-2); font-style: normal; padding: var(--sp-2) 0; }
 
-.statgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.statgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
 .stat {
   padding: var(--sp-3);
   background: var(--paper-0);

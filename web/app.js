@@ -39,6 +39,11 @@ async function loadState() {
     if (label === s.model.label) o.selected = true;
     sel.appendChild(o);
   });
+  const detail = s.model.detail || [];
+  if (detail.length) {
+    const ready = detail.filter((m) => m.ready).length;
+    $('modelReadyHint').textContent = `本机已就绪 ${ready}/${detail.length} 个模型；未就绪的先点「下载缺失模型」。`;
+  }
   // roots
   renderRoots(s.roots);
   // index stats
@@ -46,9 +51,7 @@ async function loadState() {
   // port
   $('portInput').value = s.port;
   // offline
-  const b = $('offlineBadge');
-  b.textContent = s.offline ? '离线模式（本地缓存）' : '在线';
-  b.className = 'badge ' + (s.offline ? 'badge--off' : 'badge--on');
+  applyEngine(s);
   $('formatsNote').textContent = '支持：' + s.formats + '。首次使用某模型会联网下载权重，之后离线可用。';
   $('thresholdHint').textContent =
     `提示：启动时若变动图片少于 ${s.threshold} 张，会跳过自动编码以加快启动；` +
@@ -88,6 +91,7 @@ function applyPending(p) {
   $('statIndexed').textContent = p.indexed;
   $('statFiles').textContent = p.total_files;
   $('statTodo').textContent = p.todo;
+  $('statFailed').textContent = p.failed != null ? p.failed : 0;
   updateStatusPill();
 }
 
@@ -179,6 +183,7 @@ async function searchText() {
       body: JSON.stringify({ query: q, top_k: +$('topk').value, min_sim: +$('minsim').value }),
     });
     renderResults(res);
+    refreshStats();   // 模型此刻已加载，刷新运行环境徽标
   } catch (e) { toast('搜索失败：' + e); }
   finally { setBusy(btn, false); }
 }
@@ -195,6 +200,7 @@ async function searchImage() {
     fd.append('min_sim', $('minsim').value);
     const res = await api('/api/search/image', { method: 'POST', body: fd });
     renderResults(res);
+    refreshStats();
   } catch (e) { toast('搜索失败：' + e); }
   finally { setBusy(btn, false); }
 }
@@ -382,9 +388,16 @@ async function removeRoot(path) {
   toast(r.msg);
   if (r.ok) { renderRoots(r.roots); startPolling(); refreshStats(); }
 }
+function applyEngine(s) {
+  const b = $('offlineBadge');
+  const eng = (s && s.engine) || {};
+  b.textContent = eng.runtime ? `${eng.runtime} · ${eng.device || '模型未加载'}` : (s && s.offline ? '离线模式（本地缓存）' : '在线');
+  b.className = 'badge ' + (s && s.offline ? 'badge--off' : 'badge--on');
+}
+
 async function refreshStats() {
   const s = await api('/api/state');
-  applyPending(s.pending); applyIndex(s.index);
+  applyPending(s.pending); applyIndex(s.index); applyEngine(s);
 }
 
 async function reindex() {
@@ -403,7 +416,24 @@ async function changeModel(label) {
     $('modelName').textContent = r.model.label.split(' ')[0];
     $('modelPathDetail').classList.add('hidden');   // 路径面板可能已过期，收起
     startPolling(); refreshStats();
+  } else {
+    // 切换失败（常见原因：权重不在本机）：把下拉框恢复成当前模型
+    try {
+      const s = await api('/api/state');
+      $('modelSelect').value = s.model.label;
+    } catch (_) { /* ignore */ }
   }
+}
+
+async function downloadModels() {
+  const r = await api('/api/model/download', { method: 'POST' });
+  toast(r.msg);
+}
+
+async function retryFailed() {
+  const r = await api('/api/retry-failed', { method: 'POST' });
+  toast(r.msg);
+  if (r.ok) { startPolling(); refreshStats(); }
 }
 
 async function savePort() {
@@ -503,6 +533,8 @@ $('rootInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addRo
 $('btnReindex').onclick = reindex;
 $('btnSavePort').onclick = savePort;
 $('btnModelPath').onclick = toggleModelPath;
+$('btnModelDownload').onclick = downloadModels;
+$('btnRetryFailed').onclick = retryFailed;
 
 /* 右上角物理按钮 */
 $('topReindex').onclick = () => { reindex(); };

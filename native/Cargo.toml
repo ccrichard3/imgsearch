@@ -1,0 +1,48 @@
+[package]
+name = "imgsearch"
+version = "3.0.0"
+edition = "2021"
+description = "Local image search (Rust edition): SigLIP2 embeddings, image + text search, offline"
+license = "MIT"
+
+[features]
+default = []
+# Force the portable `image` crate backend even on macOS (used to test it).
+imagecrate = ["dep:image"]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["multipart"] }
+candle-core = { version = "0.9", features = ["metal"] }
+candle-nn = { version = "0.9", features = ["metal"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokenizers = "0.21"
+unicode-normalization = "0.1"
+ureq = { version = "3", features = ["gzip"] }
+walkdir = "2"
+
+# Portable image backend: always needed off macOS, optional there (feature `imagecrate`).
+[dependencies.image]
+version = "0.25"
+default-features = false
+features = ["jpeg", "png", "gif", "webp", "tiff", "bmp", "ico"]
+optional = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp", "ico"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-image-io = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

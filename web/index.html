@@ -146,6 +146,8 @@
       <p class="sect__title">检索模型</p>
       <select class="txt" id="modelSelect"></select>
       <p class="sect__hint">切换后各模型独立索引、互不覆盖。切到未建过索引的模型会在后台自动建立。</p>
+      <button class="btn btn--sm" id="btnModelDownload" style="margin-top:var(--sp-2)">下载缺失模型</button>
+      <p class="sect__hint" id="modelReadyHint"></p>
 
       <!-- model storage location -->
       <button class="btn btn--sm" id="btnModelPath" style="margin-top:var(--sp-3)">
@@ -173,10 +175,12 @@
         <div class="stat"><div class="stat__n" id="statIndexed">—</div><div class="stat__l">已索引</div></div>
         <div class="stat"><div class="stat__n" id="statFiles">—</div><div class="stat__l">库内图片</div></div>
         <div class="stat"><div class="stat__n is-accent" id="statTodo">—</div><div class="stat__l">待索引</div></div>
+        <div class="stat"><div class="stat__n" id="statFailed">—</div><div class="stat__l">失败</div></div>
       </div>
       <div class="progress"><div class="progress__bar" id="idxBar"></div></div>
       <p class="sect__hint" id="idxMsg">—</p>
       <button class="btn btn--primary btn--sm" id="btnReindex" style="margin-top:var(--sp-3)">重建 / 更新索引</button>
+      <button class="btn btn--sm" id="btnRetryFailed" style="margin-top:var(--sp-2)">重试失败项</button>
       <p class="sect__hint" id="thresholdHint"></p>
     </div>
 
@@ -194,7 +198,7 @@
     <div class="sect">
       <p class="sect__title">状态</p>
       <div class="stack">
-        <div class="inline"><span class="drawer__note" style="flex:1">网络模式</span><span class="badge" id="offlineBadge">—</span></div>
+        <div class="inline"><span class="drawer__note" style="flex:1">运行环境</span><span class="badge" id="offlineBadge">—</span></div>
         <p class="drawer__note" id="formatsNote"></p>
         <p class="drawer__note">退出 App 请点右上角的 <b>⏻</b> 电源按钮；关闭网页标签页也会自动退出。</p>
       </div>

@@ -10,6 +10,8 @@
 
 ## 运行方式
 
+Apple Silicon 推荐 `brew install python@3.13`。启动入口统一使用项目根目录的 `.venv`，首次启动才创建，不需要额外的 `venv_build`。
+
 ### 方式 1：双击运行
 - 解压后双击 `imgsearch.app`
 - 或双击 `run.command`

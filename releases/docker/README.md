@@ -1,37 +1,14 @@
-# Docker 部署
-
-## 最小版本（推荐）
+# Docker（Rust 版）
 
 ```bash
-docker run -d \
-  --name imgsearch \
-  -p 57860:57860 \
-  -v /你的图片路径:/library:ro \
-  -v imgsearch-data:/root/.imgsearch \
-  -e HF_ENDPOINT=https://hf-mirror.com \
-  ghcr.io/ccrichard3/imgsearch:minimal
+docker compose -f releases/docker/docker-compose.yml up -d --build
 ```
 
-## Docker Compose 部署
+打开 <http://localhost:57860>，在「设置 → 库文件夹」里添加 `/library`。
 
-```bash
-# 修改 docker-compose.minimal.yml 中的图片路径
-docker-compose -f docker-compose.minimal.yml up -d
-```
+说明：
 
-## 构建镜像
-
-```bash
-# 最小版本
-docker build -f Dockerfile.minimal -t imgsearch:minimal .
-
-# 完整版本
-docker build -f Dockerfile -t imgsearch:latest .
-```
-
-## 镜像说明
-
-- **minimal**: ~2GB，内置 ViT-B-32 模型
-- **latest**: ~500MB，首次启动时下载模型
-
-访问 `http://localhost:57860` 使用
+- 镜像里只有约 11 MB 的 Rust 可执行文件，没有 Python / torch。首次使用某个模型时会联网下载权重（SigLIP2-B 约 1.4 GB），存放在 `imgsearch-data` 卷的 `models/` 目录，之后离线可用。
+- 国内网络加 `HF_ENDPOINT=https://hf-mirror.com`（compose 里已带）。
+- 容器内以 `IMGSEARCH_BIND=0.0.0.0` 监听；搜索、缩略图、原图读取对局域网开放，改配置、打开访达、退出这类会动到宿主机的接口只接受回环地址，容器外访问会返回 403。
+- 端口冲突改 `ports` 的左边，例如 `8080:57860`。
