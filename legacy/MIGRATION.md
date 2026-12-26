@@ -11,7 +11,7 @@
 
 | 内容 | 路径 | 作用 |
 |---|---|---|
-| 程序代码 | `/Users/cc/程序/imgsearch`（除 `.venv/`） | 主程序 |
+| 程序代码 | `~/程序/imgsearch/legacy`（除 `.venv/`） | 主程序 |
 | 模型权重缓存 | `~/.cache/huggingface/hub/models--timm--ViT-B-16-SigLIP2-256` | 免联网重下（1.4G） |
 | 模型（手动目录，二选一） | `~/.imgsearch/models/ViT-B-16-SigLIP2-256/` | 手动放模型时用，见下节 |
 | 索引 + 配置 | `~/.imgsearch/` | 免重建索引；含库目录列表、缩略图 |
@@ -97,7 +97,7 @@ done
 ### A2. 目标机**没有也不想装** Python → 打独立包（免环境）
 在**当前这台 Apple Silicon Mac** 上执行：
 ```bash
-cd /Users/cc/程序/imgsearch
+cd ~/程序/imgsearch/legacy
 ./build_standalone.sh
 ```
 产出 `dist/imgsearch/`（自带 Python 运行时 + torch + 所有依赖，约 3–4 GB）。

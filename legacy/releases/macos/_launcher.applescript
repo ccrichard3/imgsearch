@@ -8,10 +8,14 @@
 -- 无法常驻。改为首次 on idle 里做初始化（started 只跑一次），之后靠 idle 常驻。
 property started : false
 
+on projectRoot()
+	return (POSIX path of (path to home folder)) & "程序/imgsearch/legacy"
+end projectRoot
+
 on idle
 	if not started then
 		set started to true
-		do shell script "/bin/bash \"/Users/cc/程序/imgsearch/releases/macos/launch.sh\" >/dev/null 2>&1 &"
+		do shell script "/bin/bash " & quoted form of (my projectRoot() & "/releases/macos/launch.sh") & " >/dev/null 2>&1 &"
 	end if
 	return 3600
 end idle
@@ -19,14 +23,14 @@ end idle
 on reopen
 	set p to "57860"
 	try
-		set p to do shell script "/bin/bash \"/Users/cc/程序/imgsearch/releases/macos/launch.sh\" --port"
+		set p to do shell script "/bin/bash " & quoted form of (my projectRoot() & "/releases/macos/launch.sh") & " --port"
 	end try
 	do shell script "/usr/bin/open http://127.0.0.1:" & p
 end reopen
 
 on quit
 	try
-		do shell script "/usr/bin/pkill -f '^/Users/cc/程序/imgsearch/[.]venv/bin/python gui[.]py$'"
+		do shell script "/usr/bin/pkill -f " & quoted form of ("^" & my projectRoot() & "/[.]venv/bin/python gui[.]py$")
 	end try
 	continue quit
 end quit

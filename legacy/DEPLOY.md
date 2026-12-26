@@ -8,7 +8,7 @@
 
 #### macOS / Linux
 ```bash
-cd /Users/cc/程序/imgsearch
+cd ~/程序/imgsearch/legacy
 ./build_standalone.sh
 ```
 
@@ -46,7 +46,7 @@ scp -r ~/.imgsearch/ 目标机:~/
 
 #### 快速部署
 ```bash
-cd /Users/cc/程序/imgsearch
+cd ~/程序/imgsearch/legacy
 
 # 一键部署（会提示输入图片库路径）
 ./deploy_nas.sh

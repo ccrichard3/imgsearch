@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::io::{BufWriter, Write};
 use walkdir::WalkDir;
 
 pub const EXTS: &[&str] = &[
@@ -47,19 +47,14 @@ impl Store {
 
     pub fn remove(&mut self, path: &str) -> Option<Entry> {
         // tombstone by swapping with the last row keeps the matrix compact
-        let i = *self.key.get(path)?;
-        let last = self.entries.len() - 1;
-        let e = self.entries[i].clone();
+        let i = self.key.remove(path)?;
+        let e = self.entries.swap_remove(i);
+        let last = self.entries.len();
         if i != last {
-            let moved = self.entries[last].path.clone();
-            self.entries.swap(i, last);
-            let src = self.mat[last * self.dim..(last + 1) * self.dim].to_vec();
-            self.mat[i * self.dim..(i + 1) * self.dim].copy_from_slice(&src);
-            self.key.insert(moved, i);
+            self.mat.copy_within(last * self.dim.., i * self.dim);
+            *self.key.get_mut(&self.entries[i].path).unwrap() = i;
         }
-        self.entries.pop();
-        self.mat.truncate(self.entries.len() * self.dim);
-        self.key.remove(path);
+        self.mat.truncate(last * self.dim);
         Some(e)
     }
 
@@ -83,13 +78,19 @@ impl Store {
     }
 
     pub fn search(&self, q: &[f32], top_k: usize) -> Vec<(usize, f32)> {
+        if top_k == 0 { return Vec::new(); }
         let mut hits: Vec<(usize, f32)> = self.entries.iter().enumerate().map(|(i, _)| {
             let v = &self.mat[i * self.dim..(i + 1) * self.dim];
             let s = q.iter().zip(v).map(|(a, b)| a * b).sum::<f32>();
             (i, s)
         }).collect();
-        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
-        hits.truncate(top_k);
+        // Break ties by row, just like a stable sort of the original matrix.
+        let rank = |a: &(usize, f32), b: &(usize, f32)| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0));
+        if top_k < hits.len() {
+            hits.select_nth_unstable_by(top_k, rank);
+            hits.truncate(top_k);
+        }
+        hits.sort_unstable_by(rank);
         hits
     }
 
@@ -115,17 +116,16 @@ impl Store {
 
     /// Atomic save: temp file + rename, so a crash never leaves a half-written index.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mut out = Vec::with_capacity(16 + self.mat.len() * 4);
-        out.extend_from_slice(&MAGIC.to_le_bytes());
-        out.extend_from_slice(&VERSION.to_le_bytes());
-        out.extend_from_slice(&(self.dim as u32).to_le_bytes());
-        out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
-        for v in &self.mat {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-        out.extend_from_slice(&serde_json::to_vec(&self.entries)?);
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &out)?;
+        let mut out = BufWriter::with_capacity(64 * 1024, std::fs::File::create(&tmp)?);
+        for word in [MAGIC, VERSION, self.dim as u32, self.entries.len() as u32] {
+            out.write_all(&word.to_le_bytes())?;
+        }
+        for v in &self.mat {
+            out.write_all(&v.to_le_bytes())?;
+        }
+        serde_json::to_writer(&mut out, &self.entries)?;
+        out.flush()?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -144,24 +144,25 @@ impl Failed {
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
-    /// Unchanged since the recorded failure → skip.
-    pub fn skip(&self, path: &Path) -> bool {
-        match (self.0.get(path.to_string_lossy().as_ref()), std::fs::metadata(path)) {
-            (Some(e), Ok(m)) => (m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0) - e.mtime).abs() < 1e-6 && m.len() == e.size,
-            _ => false,
-        }
+}
+
+impl Entry {
+    fn unchanged(&self, m: &std::fs::Metadata) -> bool {
+        self.size == m.len() && (super::mtime(m) - self.mtime).abs() < 1e-6
     }
 }
 
-pub fn scan(roots: &[String]) -> Vec<PathBuf> {
+fn scan(roots: &[String]) -> (Vec<PathBuf>, bool) {
     let mut files = Vec::new();
+    let mut complete = !roots.is_empty();
     for r in roots {
         let rp = Path::new(r);
         if !rp.is_dir() {
+            complete = false;
             continue;
         }
         for e in WalkDir::new(rp).into_iter().filter_entry(|e| !e.file_name().to_str().map(|s| s.starts_with('.') && e.depth() > 0).unwrap_or(false)) {
-            let Ok(e) = e else { continue };
+            let Ok(e) = e else { complete = false; continue };
             if e.file_type().is_file() {
                 let ok = e.path().extension().and_then(|x| x.to_str()).map(|x| EXTS.contains(&x.to_ascii_lowercase().as_str())).unwrap_or(false);
                 if ok {
@@ -170,7 +171,7 @@ pub fn scan(roots: &[String]) -> Vec<PathBuf> {
             }
         }
     }
-    files
+    (files, complete)
 }
 
 pub fn sha1hex(s: &str) -> String {
@@ -202,36 +203,147 @@ pub fn prune_thumbs(dir: &Path, live: &HashSet<String>) -> usize {
 pub struct Pending {
     pub indexed: usize,
     pub total_files: usize,
-    pub todo: usize,
-    pub removed: usize,
+    pub todo: Vec<PathBuf>,
+    pub removed: Vec<String>,
     pub failed: usize,
+    // None means an incomplete walk: never prune shared thumbnails in this case.
+    pub live: Option<HashSet<String>>,
 }
 
-/// Cheap scan (no model): what needs (re)encoding and what vanished.
-pub fn pending(store: &Arc<Store>, roots: &[String], failed: &Failed) -> (Pending, Vec<PathBuf>) {
-    let current = scan(roots);
-    let cur: HashSet<String> = current.iter().map(|p| p.to_string_lossy().to_string()).collect();
-    let removed = store.entries.iter().filter(|e| !cur.contains(&e.path)).count();
+pub fn pending(store: &Store, roots: &[String], failed: &Failed) -> Pending {
+    let (current, mut complete) = scan(roots);
+    let mut live = HashSet::with_capacity(current.len());
     let mut todo = Vec::new();
-    let n_current = current.len();
-    for p in &current {
-        if let (Some(e), Ok(m)) = (store.get(&p.to_string_lossy()), std::fs::metadata(&p)) {
-            if (m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0) - e.mtime).abs() < 1e-6 && m.len() == e.size {
-                continue;
+    for p in current {
+        let path = p.to_string_lossy();
+        if !live.insert(path.to_string()) { continue; } // nested library roots
+        let indexed = store.get(&path);
+        let failure = failed.0.get(path.as_ref());
+        if indexed.is_some() || failure.is_some() {
+            match std::fs::metadata(&p) {
+                Ok(m) if indexed.is_some_and(|e| e.unchanged(&m)) || failure.is_some_and(|e| e.unchanged(&m)) => continue,
+                Err(_) => { complete = false; continue; }
+                _ => {}
             }
         }
-        if failed.skip(&p) {
-            continue;
-        }
-        todo.push(p.to_path_buf());
+        todo.push(p);
     }
-    let pend = Pending {
-        indexed: store.len(),
-        total_files: n_current,
-        todo: todo.len(),
-        removed,
-        failed: failed.0.len(),
-    };
-    (pend, todo)
+    // Only stat absent candidates. A disconnected volume or permission error is
+    // not evidence that its files have been deleted.
+    let mut removed = Vec::new();
+    if complete {
+        for e in &store.entries {
+            if live.contains(&e.path) { continue; }
+            match Path::new(&e.path).try_exists() {
+                Ok(false) => removed.push(e.path.clone()),
+                Err(_) => { complete = false; break; }
+                Ok(true) => {}
+            }
+        }
+        complete &= roots.iter().all(|r| Path::new(r).is_dir());
+        if !complete { removed.clear(); }
+    }
+    Pending { indexed: store.len(), total_files: live.len(), todo, removed,
+              failed: failed.0.len(), live: complete.then_some(live) }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
 
+    fn entry(path: &str) -> Entry {
+        Entry { path: path.into(), mtime: 0.0, size: 0 }
+    }
+
+    fn full_sort(s: &Store, q: &[f32], k: usize) -> Vec<(usize, f32)> {
+        let mut hits: Vec<_> = s.entries.iter().enumerate().map(|(i, _)| {
+            let v = &s.mat[i * s.dim..(i + 1) * s.dim];
+            (i, q.iter().zip(v).map(|(a, b)| a * b).sum::<f32>())
+        }).collect();
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+        hits.truncate(k);
+        hits
+    }
+
+    #[test]
+    fn top_k_preserves_stable_ties_and_handles_limits() {
+        let mut s = Store::new(2);
+        assert!(s.search(&[1., 1.], 24).is_empty());
+        for i in 0..200 {
+            s.put(entry(&i.to_string()), &[(i % 13) as f32, (i % 5) as f32]).unwrap();
+        }
+        for k in [0, 1, 24, 199, 200, usize::MAX] {
+            for q in [[1., -1.], [0., 0.], [0.25, 0.5]] {
+                assert_eq!(s.search(&q, k), full_sort(&s, &q, k));
+            }
+        }
+    }
+
+    #[test]
+    fn compact_rows_and_save_in_original_format() {
+        let mut s = Store::new(2);
+        for i in 0..3 { s.put(entry(&i.to_string()), &[i as f32, -1.]).unwrap(); }
+        assert_eq!(s.remove("0").unwrap().path, "0");
+        assert_eq!(s.mat, [2., -1., 1., -1.]);
+        s.put(entry("2"), &[3., 4.]).unwrap();
+        s.remove("1").unwrap();
+        assert!(s.remove("1").is_none());
+        let path = std::env::temp_dir().join(format!("imgsearch-save-{}.bin", std::process::id()));
+        s.save(&path).unwrap();
+        let mut expected: Vec<_> = [MAGIC, VERSION, 2, 1, 3f32.to_bits(), 4f32.to_bits()]
+            .into_iter().flat_map(u32::to_le_bytes).collect();
+        expected.extend(serde_json::to_vec(&s.entries).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        let saved = Store::load(&path, 2).unwrap();
+        assert_eq!(saved.mat, [3., 4.]);
+        assert_eq!(saved.get("2").unwrap().path, "2");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn incomplete_scan_keeps_rows_and_thumbnails() {
+        let root = std::env::temp_dir().join(format!("imgsearch-scan-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("pic.jpg");
+        fs::write(&file, b"fixture").unwrap();
+        let mut s = Store::new(1);
+        s.put(entry(&root.join("gone.jpg").to_string_lossy()), &[1.]).unwrap();
+        let mut roots = vec![root.to_string_lossy().into_owned(); 2];
+        let mut failed = Failed::default();
+        let p = pending(&s, &roots, &failed);
+        assert_eq!(p.todo, [file.clone()]);
+        assert_eq!(p.removed.len(), 1);
+        assert_eq!(p.live.unwrap().len(), 1);
+        let meta = fs::metadata(&file).unwrap();
+        let e = Entry { path: file.to_string_lossy().into_owned(), mtime: crate::mtime(&meta), size: meta.len() };
+        failed.0.insert(e.path.clone(), e);
+        roots.push(root.join("offline").to_string_lossy().into_owned());
+        let p = pending(&s, &roots, &failed);
+        assert!(p.live.is_none() && p.removed.is_empty() && p.todo.is_empty());
+        fs::write(&file, b"changed fixture").unwrap();
+        assert_eq!(pending(&s, &roots, &failed).todo, [file]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "set IMGSEARCH_BENCH_INDEX to a local 768-dimensional index"]
+    fn compare_top24() {
+        use std::{hint::black_box, time::Instant};
+        let path = std::env::var("IMGSEARCH_BENCH_INDEX").unwrap();
+        let s = Store::load(Path::new(&path), 768).unwrap();
+        let mut times = [Vec::new(), Vec::new()];
+        for i in 0..110 {
+            let start = (i * 37 % s.len()) * s.dim;
+            let q = &s.mat[start..start + s.dim];
+            let mut outputs = [Vec::new(), Vec::new()];
+            for j in [i % 2, 1 - i % 2] {
+                let t = Instant::now();
+                outputs[j] = if j == 0 { full_sort(&s, black_box(q), 24) } else { s.search(black_box(q), 24) };
+                if i >= 10 { times[j].push(t.elapsed().as_micros()); }
+            }
+            assert_eq!(outputs[0], outputs[1]);
+        }
+        for v in &mut times { v.sort_unstable(); }
+        println!("{} rows, median of 100: full {} us, top24 {} us", s.len(), times[0][50], times[1][50]);
+    }
+}

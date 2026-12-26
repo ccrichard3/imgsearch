@@ -15,7 +15,6 @@ use axum::{Json, Router};
 use index::{Entry, Failed, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -208,7 +207,6 @@ impl App {
         let roots = read(&self.cfg).roots.clone();
         if roots.is_empty() {
             let mut j = lock(&self.job);
-            j.running = false;
             j.msg = "未配置库文件夹：在「设置 → 库文件夹」里添加即可。".into();
             return Ok(());
         }
@@ -216,40 +214,37 @@ impl App {
         let mut failed = Failed::load(&failed_path);
         let model_name = read(&self.model_name).clone();
         let ipath = index_path(&self.dir, &model_name);
-        let (pend, todo) = index::pending(&read(&self.store), &roots, &failed);
+        let snapshot = read(&self.store).clone();
+        let pend = index::pending(&snapshot, &roots, &failed);
+        drop(snapshot);
+        let todo = pend.todo;
         let total = todo.len();
-        let msg = format!("扫描到 {} 张；已删除 {} 条；需处理 {total} 个新增/改动。", pend.total_files, pend.removed);
-        self.set_msg(0.0, msg.clone());
-        logline!("{msg}");
-
-        // 1) cheap part: drop vanished entries, prune orphan thumbnails
-        {
+        let removed = pend.removed.len();
+        if read(&self.cfg).roots != roots || read(&self.model_name).as_str() != model_name {
+            return Ok(());
+        }
+        if removed > 0 {
+            let current = read(&self.model_name);
+            if *current != model_name { return Ok(()); }
             let mut w = write(&self.store);
             let s = Arc::make_mut(&mut *w);
-            let gone: Vec<String> = s.entries.iter().filter(|e| !Path::new(&e.path).exists()).map(|e| e.path.clone()).collect();
-            for p in gone {
-                let _ = s.remove(&p);
-                let _ = std::fs::remove_file(index::thumb_path(&self.dir.join("thumbs"), &p));
-            }
-            // 任务开始后模型可能被换掉：只有路径仍对应当前模型时才落盘
-            if read(&self.model_name).as_str() == model_name {
-                s.save(&ipath)?;
-            }
+            for p in pend.removed { s.remove(&p); }
+            drop(w);
+            read(&self.store).save(&ipath)?;
         }
-        // Thumbnails are shared by every model, so prune against the library itself.
-        // Skip pruning when a root is missing (unmounted NAS) to avoid deleting live thumbs.
-        let all_roots_present = roots.iter().all(|r| Path::new(r).is_dir());
-        if all_roots_present {
-            let live: HashSet<String> = index::scan(&roots).iter().map(|p| p.to_string_lossy().to_string()).collect();
+        if let Some(live) = pend.live {
             let pruned = index::prune_thumbs(&self.dir.join("thumbs"), &live);
-            if pruned > 0 {
-                logline!("pruned {pruned} orphan thumbnails");
-            }
+            if pruned > 0 { logline!("pruned {pruned} orphan thumbnails"); }
+        } else {
+            logline!("部分库目录不可用，已跳过索引和缩略图清理");
         }
+        let msg = format!("扫描到 {} 张；已删除 {removed} 条；需处理 {total} 个新增/改动。", pend.total_files);
+        logline!("{msg}");
+        self.set_msg(if total == 0 { 1.0 } else { 0.0 }, msg);
+        if total == 0 { return Ok(()); }
         if total < min_new {
             let m = format!("扫描到 {} 张；待索引 {total} 张（少于阈值 {min_new}，已跳过自动编码）。需要时点「重建索引」。", pend.total_files);
             let mut j = lock(&self.job);
-            j.running = false;
             j.pct = 1.0;
             j.msg = m;
             return Ok(());
@@ -269,7 +264,8 @@ impl App {
         let mut last_save = 0usize;
 
         let flush = |batch: &mut Vec<(PathBuf, Entry, Vec<u8>, Vec<u8>)>, done: &mut usize, bad: &mut usize, failed: &mut Failed| -> Result<()> {
-            let inputs: Vec<Vec<u8>> = batch.iter().map(|(_, _, input, _)| input.clone()).collect();
+            if batch.is_empty() { return Ok(()); }
+            let inputs = batch.iter_mut().map(|(_, _, input, _)| std::mem::take(input)).collect();
             let vecs = match self.encode_batch(inputs, ENCODE_TIMEOUT) {
                 Ok(v) => v,
                 Err(e) => {
@@ -282,14 +278,24 @@ impl App {
                     return Ok(());
                 }
             };
-            let mut w = write(&self.store);
-            let s = Arc::make_mut(&mut *w);
-            for ((p, entry, _, thumb), v) in batch.drain(..).zip(vecs) {
-                s.put(entry, &v)?;
-                failed.0.remove(p.to_string_lossy().as_ref());
-                let tp = index::thumb_path(&self.dir.join("thumbs"), &p.to_string_lossy());
-                let _ = std::fs::write(&tp, &thumb);
-                *done += 1;
+            if vecs.len() != batch.len() { return Err(anyhow!("编码结果数量与图片数量不一致")); }
+            let mut thumbs = Vec::with_capacity(batch.len());
+            {
+                let current = read(&self.model_name);
+                if *current != model_name { return Ok(()); }
+                let mut w = write(&self.store);
+                let s = Arc::make_mut(&mut *w);
+                for ((p, entry, _, thumb), v) in batch.drain(..).zip(vecs) {
+                    s.put(entry, &v)?;
+                    failed.0.remove(p.to_string_lossy().as_ref());
+                    thumbs.push((p, thumb));
+                    *done += 1;
+                }
+            }
+            // Shared across models; don't block searches on filesystem writes.
+            let dir = self.dir.join("thumbs");
+            for (p, thumb) in thumbs {
+                let _ = std::fs::write(index::thumb_path(&dir, &p.to_string_lossy()), thumb);
             }
             Ok(())
         };
@@ -349,7 +355,9 @@ impl App {
                     let eta = ((total - processed) as f32 / rate.max(0.01)) as u32;
                     self.set_msg(processed as f32 / total as f32,
                         format!("已处理 {processed}/{total}（成功 {done}，失败 {bad}）· {rate:.1} 张/秒 · 预计剩余 {eta} 秒"));
-                    if processed - last_save >= 256 && read(&self.model_name).as_str() == model_name {
+                    if processed - last_save >= 256 {
+                        let current = read(&self.model_name);
+                        if *current != model_name { return Ok(()); }
                         read(&self.store).save(&ipath)?;
                         last_save = processed;
                     }
@@ -361,12 +369,13 @@ impl App {
             return Ok(());
         }
         flush(&mut batch, &mut done, &mut bad, &mut failed)?;
+        let current = read(&self.model_name);
+        if *current != model_name { return Ok(()); }
         read(&self.store).save(&ipath)?;
         failed.save(&failed_path)?;
         let n = read(&self.store).len();
-        let m = format!("索引完成：当前模型 [{model_name}] 库中共 {n} 张图（本次新增/更新 {done}，失败 {bad}，删除 {}）。", pend.removed);
+        let m = format!("索引完成：当前模型 [{model_name}] 库中共 {n} 张图（本次新增/更新 {done}，失败 {bad}，删除 {removed}）。");
         let mut j = lock(&self.job);
-        j.running = false;
         j.pct = 1.0;
         j.msg = m;
         Ok(())
@@ -682,18 +691,27 @@ fn a_state() -> Json<Value> {
     let cfg = read(&a.cfg).clone();
     let name = read(&a.model_name).clone();
     let failed = Failed::load(&a.dir.join("failed.json"));
-    let (pend, _) = index::pending(&read(&a.store), &cfg.roots, &failed);
+    let snapshot = read(&a.store).clone();
+    let pend = index::pending(&snapshot, &cfg.roots, &failed);
+    drop(snapshot);
     let choices: Vec<Value> = model::SPECS.iter().map(|s| json!({"label": s.label, "name": s.name, "ready": model::find_files(s.name).is_some()})).collect();
     let label = model::spec(&name).map(|s| s.label).unwrap_or("");
     Json(json!({
         "roots": cfg.roots,
         "model": {"key": name, "label": label, "choices": choices.iter().map(|c| c["label"].clone()).collect::<Vec<_>>(), "detail": choices},
         "port": cfg.port, "offline": true, "threshold": AUTO_INDEX_THRESHOLD,
-        "pending": {"indexed": pend.indexed, "total_files": pend.total_files, "todo": pend.todo, "removed": pend.removed, "failed": pend.failed},
+        "pending": {"indexed": pend.indexed, "total_files": pend.total_files, "todo": pend.todo.len(), "removed": pend.removed.len(), "failed": pend.failed},
         "index": job_json(&lock(&a.job)),
         "formats": "JPG/PNG/TIF/BMP/GIF/WEBP · PSD · HEIC·HEIF·AVIF · RAW · PNG 等（系统 ImageIO 支持的格式）",
         "engine": {"runtime": "Rust", "device": lock(&a.model).as_ref().map(|m| m.device_label())},
     }))
+}
+
+fn search_response(a: &App, v: &[f32], top_k: usize, min_sim: f64) -> Json<Value> {
+    let results = a.search(v, top_k, min_sim);
+    let n = results.len();
+    Json(json!({"ok": true, "msg": format!("共 {n} 条结果。"), "results": results, "total": n,
+        "offline": true, "engine": {"runtime": "Rust", "device": lock(&a.model).as_ref().map(|m| m.device_label())}}))
 }
 
 fn a_search_text(q: TextQuery) -> Json<Value> {
@@ -704,11 +722,7 @@ fn a_search_text(q: TextQuery) -> Json<Value> {
     }
     match a.model().and_then(|m| m.encode_text(text)) {
         Err(e) => Json(json!({"ok": false, "msg": format!("文本编码失败：{e:#}"), "results": []})),
-        Ok(v) => {
-            let r = a.search(&v, q.top_k, q.min_sim);
-            let n = r.len();
-            Json(json!({"ok": true, "msg": format!("共 {n} 条结果。"), "results": r, "total": n}))
-        }
+        Ok(v) => search_response(a, &v, q.top_k, q.min_sim),
     }
 }
 
@@ -730,11 +744,7 @@ async fn a_search_image(mp: &mut Multipart) -> Json<Value> {
     }
     let v = tokio::task::spawn_blocking(move || a.encode_query(&bytes)).await;
     match v {
-        Ok(Ok(v)) => {
-            let r = a.search(&v, top_k, min_sim);
-            let n = r.len();
-            Json(json!({"ok": true, "msg": format!("共 {n} 条结果。"), "results": r, "total": n}))
-        }
+        Ok(Ok(v)) => search_response(a, &v, top_k, min_sim),
         Ok(Err(e)) => Json(json!({"ok": false, "msg": format!("查询图片编码失败：{e:#}"), "results": []})),
         Err(e) => Json(json!({"ok": false, "msg": format!("查询失败：{e}"), "results": []})),
     }
@@ -843,10 +853,14 @@ fn a_model(b: Value) -> Json<Value> {
 
 fn switch_model(name: &str) {
     let a = app();
-    *lock(&a.model) = None;
-    *write(&a.model_name) = name.to_string();
     let dim = model::spec(name).map(|s| s.dim).unwrap_or(768);
-    *write(&a.store) = Arc::new(Store::load(&index_path(&a.dir, name), dim).unwrap_or_else(|_| Store::new(dim)));
+    {
+        let mut model = lock(&a.model);
+        let mut current = write(&a.model_name);
+        *model = None;
+        *current = name.to_string();
+        *write(&a.store) = Arc::new(Store::load(&index_path(&a.dir, name), dim).unwrap_or_else(|_| Store::new(dim)));
+    }
     let mut cfg = read(&a.cfg).clone();
     cfg.model = name.to_string();
     let _ = save_config(&a.dir, &cfg);

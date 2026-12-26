@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from PIL import Image, ImageDraw
 
 S = 1024
@@ -112,7 +113,7 @@ def main():
     d.ellipse([hx1 - hw, hy1 - hw, hx1 + hw, hy1 + hw],
               fill=(255, 255, 255, 255))
 
-    img.save("/Users/cc/程序/imgsearch/icon_1024.png")
+    img.save(Path(__file__).resolve().with_name("icon_1024.png"))
     print("wrote icon_1024.png")
 
 

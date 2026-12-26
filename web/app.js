@@ -183,7 +183,6 @@ async function searchText() {
       body: JSON.stringify({ query: q, top_k: +$('topk').value, min_sim: +$('minsim').value }),
     });
     renderResults(res);
-    refreshStats();   // 模型此刻已加载，刷新运行环境徽标
   } catch (e) { toast('搜索失败：' + e); }
   finally { setBusy(btn, false); }
 }
@@ -200,12 +199,12 @@ async function searchImage() {
     fd.append('min_sim', $('minsim').value);
     const res = await api('/api/search/image', { method: 'POST', body: fd });
     renderResults(res);
-    refreshStats();
   } catch (e) { toast('搜索失败：' + e); }
   finally { setBusy(btn, false); }
 }
 
 function renderResults(res) {
+  if (res.engine) applyEngine(res);
   const box = $('results');
   box.innerHTML = '';
   state.selected = null;
